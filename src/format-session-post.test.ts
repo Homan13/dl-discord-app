@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { formatSessionPost } from "./format-session-post.ts";
 import { emraSpringSprintsRace1 } from "./fixtures/emra-spring-sprints.ts";
-import type { SessionEntry, SessionResults } from "./session-results.ts";
+import type { SessionEntry, SessionResults, SessionType } from "./session-results.ts";
 
-const race = (entries: SessionEntry[]): SessionResults => ({
-  event: { name: "Test Event", track: "Test Track" },
-  session: { name: "Race 1", type: "race" },
-  entries,
-});
+const sessionOf =
+  (type: SessionType, name: string) =>
+  (entries: SessionEntry[]): SessionResults => ({
+    event: { name: "Test Event", track: "Test Track" },
+    session: { name, type },
+    entries,
+  });
+
+const race = sessionOf("race", "Race 1");
+const qualifying = sessionOf("qualifying", "Saturday Qualifying");
+const practice = sessionOf("practice", "Friday Practice");
 
 const entry = (
   position: number,
@@ -184,5 +190,96 @@ describe("formatSessionPost", () => {
 
     expect(message.embeds[0]?.title).toBe("Test Event — Race 1");
     expect(message.embeds[0]?.description).toBe("No results were recorded for this session.");
+  });
+
+  it("orders qualifying by best lap and shows the gap to pole", () => {
+    const results = qualifying([
+      entry(1, "14", "Dana Whitfield", { bestLapMs: 61_902 }),
+      entry(2, "07", "Marcus Reyes", { bestLapMs: 62_118 }),
+      entry(3, "92", "Priya Raman", { class: "GT3", bestLapMs: 61_876 }),
+    ]);
+
+    expect(descriptionOf(results)).toBe(
+      codeBlock(
+        "Pos  Car  Driver",
+        "     Class      Best     Gap",
+        "  1  #92  Priya Raman",
+        "     GT3    1:01.876       -",
+        "  2  #14  Dana Whitfield",
+        "     GT2    1:01.902  +0.026",
+        "  3  #07  Marcus Reyes",
+        "     GT2    1:02.118  +0.242",
+      ),
+    );
+  });
+
+  it("orders practice by best lap and shows each driver's lap count", () => {
+    const results = practice([
+      entry(1, "14", "Dana Whitfield", { lapsCompleted: 21, bestLapMs: 61_902 }),
+      entry(2, "92", "Priya Raman", { class: "GT3", lapsCompleted: 18, bestLapMs: 61_876 }),
+      entry(3, "48", "Elena Sokolov", { class: "SM", lapsCompleted: 9, bestLapMs: 74_350 }),
+    ]);
+
+    expect(descriptionOf(results)).toBe(
+      codeBlock(
+        "Pos  Car  Driver",
+        "     Class  Laps      Best",
+        "  1  #92  Priya Raman",
+        "     GT3      18  1:01.876",
+        "  2  #14  Dana Whitfield",
+        "     GT2      21  1:01.902",
+        "  3  #48  Elena Sokolov",
+        "     SM        9  1:14.350",
+      ),
+    );
+  });
+
+  it("falls back to the practice layout for a session type it does not recognize", () => {
+    // The type system allows only known types, but DriverLink's data is mapped
+    // at runtime, and an unexpected value must not crash the post.
+    const testDay = sessionOf("test-day" as SessionType, "Test Day");
+    const results = testDay([
+      entry(1, "14", "Dana Whitfield", { lapsCompleted: 21, bestLapMs: 61_902 }),
+      entry(2, "92", "Priya Raman", { class: "GT3", lapsCompleted: 18, bestLapMs: 61_876 }),
+    ]);
+
+    expect(descriptionOf(results)).toBe(
+      codeBlock(
+        "Pos  Car  Driver",
+        "     Class  Laps      Best",
+        "  1  #92  Priya Raman",
+        "     GT3      18  1:01.876",
+        "  2  #14  Dana Whitfield",
+        "     GT2      21  1:01.902",
+      ),
+    );
+  });
+
+  it("ranks only timed, eligible entries in qualifying, listing the rest after", () => {
+    const results = qualifying([
+      entry(1, "14", "Dana Whitfield", { bestLapMs: 61_902 }),
+      // Fastest on the clock, but disqualified: it must not take pole.
+      entry(2, "07", "Marcus Reyes", { status: "DQ", bestLapMs: 61_500 }),
+      entry(3, "92", "Priya Raman", { class: "GT3", bestLapMs: 61_876 }),
+      entry(4, "21", "Chris Bellweather", { class: "SM" }),
+      entry(5, "3", "Tom Okafor", { status: "DNS", lapsCompleted: 0 }),
+    ]);
+
+    expect(descriptionOf(results)).toBe(
+      codeBlock(
+        "Pos  Car  Driver",
+        "     Class      Best     Gap",
+        "  1  #92  Priya Raman",
+        "     GT3    1:01.876       -",
+        "  2  #14  Dana Whitfield",
+        "     GT2    1:01.902  +0.026",
+        " DQ  #07  Marcus Reyes",
+        "     GT2    1:01.500",
+        "     #21  Chris Bellweather",
+        "     SM",
+        "DNS  #3   Tom Okafor",
+        "     GT2",
+      ),
+    );
   });
 });

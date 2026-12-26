@@ -1,4 +1,4 @@
-import type { SessionResults } from "../session-results.ts";
+import type { SessionResults, SessionType } from "../session-results.ts";
 
 /**
  * A hardcoded Session used by the development slash command and by tests,
@@ -75,4 +75,20 @@ export const emraSpringSprintsRace1: SessionResults = {
       bestLapMs: 63_540,
     },
   ],
+};
+
+/**
+ * The same field presented as each session type, so `/post-fixture type:`
+ * can show every layout in a real channel.
+ */
+export const emraSpringSprintsByType: Record<SessionType, SessionResults> = {
+  race: emraSpringSprintsRace1,
+  qualifying: {
+    ...emraSpringSprintsRace1,
+    session: { name: "Saturday Qualifying", type: "qualifying" },
+  },
+  practice: {
+    ...emraSpringSprintsRace1,
+    session: { name: "Friday Practice", type: "practice" },
+  },
 };

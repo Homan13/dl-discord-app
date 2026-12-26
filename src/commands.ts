@@ -7,6 +7,16 @@ import { SlashCommandBuilder } from "discord.js";
  */
 export const postFixtureCommand = new SlashCommandBuilder()
   .setName("post-fixture")
-  .setDescription("Post a hardcoded example session's results (development only)");
+  .setDescription("Post a hardcoded example session's results (development only)")
+  .addStringOption((option) =>
+    option
+      .setName("type")
+      .setDescription("Which session type to present the example as (default: race)")
+      .addChoices(
+        { name: "race", value: "race" },
+        { name: "qualifying", value: "qualifying" },
+        { name: "practice", value: "practice" },
+      ),
+  );
 
 export const commands = [postFixtureCommand];

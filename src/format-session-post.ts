@@ -31,7 +31,7 @@ const formatTime = (ms: number): string => {
   return minutes > 0 ? `${minutes}:${seconds.padStart(6, "0")}` : seconds;
 };
 
-const formatGap = (entry: SessionEntry, leader: SessionEntry): string => {
+const formatRaceGap = (entry: SessionEntry, leader: SessionEntry): string => {
   if (entry === leader) return "-";
 
   const lapsDown = leader.lapsCompleted - entry.lapsCompleted;
@@ -42,67 +42,6 @@ const formatGap = (entry: SessionEntry, leader: SessionEntry): string => {
   return `+${formatTime(entry.totalTimeMs - leader.totalTimeMs)}`;
 };
 
-interface Row {
-  position: string;
-  car: string;
-  driver: string;
-  class: string;
-  laps: string;
-  gap: string;
-  best: string;
-  /** Trails the row's best lap; set only on the session's best. */
-  marker: string;
-}
-
-const header: Row = {
-  position: "Pos",
-  car: "Car",
-  driver: "Driver",
-  class: "Class",
-  laps: "Laps",
-  gap: "Gap",
-  best: "Best",
-  marker: "",
-};
-
-const FASTEST_LAP = "★";
-
-/** Width of a column: its widest cell, header included. */
-const widthOf = (rows: Row[], column: keyof Row): number =>
-  Math.max(...rows.map((row) => row[column].length));
-
-/**
- * Lays rows out as a two-line-per-entry table. Line one names the entry, line
- * two carries the numbers. Two narrow lines rather than one wide one, so the
- * columns survive a phone screen without wrapping.
- */
-const renderTable = (rows: Row[]): string[] => {
-  const all = [header, ...rows];
-  const width = {
-    position: widthOf(all, "position"),
-    car: widthOf(all, "car"),
-    class: widthOf(all, "class"),
-    laps: widthOf(all, "laps"),
-    gap: widthOf(all, "gap"),
-    best: widthOf(all, "best"),
-  };
-  const indent = " ".repeat(width.position + 2);
-
-  return all.flatMap((row) => [
-    [row.position.padStart(width.position), row.car.padEnd(width.car), row.driver].join("  "),
-    indent +
-      [
-        row.class.padEnd(width.class),
-        row.laps.padStart(width.laps),
-        row.gap.padStart(width.gap),
-        row.best.padStart(width.best),
-      ]
-        .join("  ")
-        .concat(row.marker === "" ? "" : ` ${row.marker}`)
-        .trimEnd(),
-  ]);
-};
-
 /**
  * Makes supplied text safe to place inside the monospace block. Markdown does
  * not render there, so only two things can break it: a backtick, which could
@@ -111,11 +50,47 @@ const renderTable = (rows: Row[]): string[] => {
  */
 const blockSafe = (text: string): string => text.replaceAll("`", "\u02CB").replace(/\s+/g, " ");
 
-const codeBlock = (lines: string[]): string => ["```", ...lines, "```"].join("\n");
+const FASTEST_LAP = "★";
 
-export const formatSessionPost = (results: SessionResults): DiscordMessage => {
-  const { event, session, entries } = results;
+/** A column on a row's second line, which carries the numbers. */
+interface StatColumn {
+  header: string;
+  align: "left" | "right";
+}
 
+const classColumn: StatColumn = { header: "Class", align: "left" };
+const lapsColumn: StatColumn = { header: "Laps", align: "right" };
+const gapColumn: StatColumn = { header: "Gap", align: "right" };
+const bestColumn: StatColumn = { header: "Best", align: "right" };
+
+interface Row {
+  position: string;
+  car: string;
+  driver: string;
+  /** One cell per stat column, in the layout's column order. */
+  stats: string[];
+  /** Trails the row; set only on the session's best lap. */
+  marker: string;
+}
+
+/** What a session type shows: the columns, and the rows in display order. */
+interface Layout {
+  columns: StatColumn[];
+  rows: Row[];
+  /** Whether the post marks the session's best lap. */
+  marksFastestLap: boolean;
+}
+
+const identity = (entry: SessionEntry) => ({
+  car: `#${blockSafe(entry.driver.carNumber)}`,
+  driver: blockSafe(entry.driver.name),
+});
+
+const bestLapOf = (entry: SessionEntry): string =>
+  entry.bestLapMs === undefined ? "" : formatTime(entry.bestLapMs);
+
+/** A race leads with finishing position, laps completed and gap. */
+const raceLayout = (entries: SessionEntry[]): Layout => {
   // toSorted, not sort: the caller's entries are not ours to reorder.
   const byPosition = entries.toSorted((a, b) => a.position - b.position);
   const classified = byPosition.filter((entry) => entry.status === "classified");
@@ -129,30 +104,138 @@ export const formatSessionPost = (results: SessionResults): DiscordMessage => {
   const bestLaps = entries.flatMap((entry) => entry.bestLapMs ?? []);
   const sessionBestLap = bestLaps.length > 0 ? Math.min(...bestLaps) : undefined;
 
-  const rows = finishingOrder.map(
-    (entry): Row => ({
+  return {
+    columns: [classColumn, lapsColumn, gapColumn, bestColumn],
+    marksFastestLap: sessionBestLap !== undefined,
+    rows: finishingOrder.map((entry) => ({
       position: entry.status === "classified" ? String(entry.position) : entry.status,
-      car: `#${blockSafe(entry.driver.carNumber)}`,
-      driver: blockSafe(entry.driver.name),
-      class: blockSafe(entry.class),
-      laps: String(entry.lapsCompleted),
-      gap: leader && entry.status === "classified" ? formatGap(entry, leader) : "",
-      best: entry.bestLapMs === undefined ? "" : formatTime(entry.bestLapMs),
+      ...identity(entry),
+      stats: [
+        blockSafe(entry.class),
+        String(entry.lapsCompleted),
+        leader && entry.status === "classified" ? formatRaceGap(entry, leader) : "",
+        bestLapOf(entry),
+      ],
       marker:
         entry.bestLapMs !== undefined && entry.bestLapMs === sessionBestLap ? FASTEST_LAP : "",
-    }),
-  );
+    })),
+  };
+};
+
+/**
+ * Qualifying and practice lead with best lap, ranked fastest first. A
+ * finishing order means nothing outside a race. Qualifying adds the gap to
+ * pole; practice adds how many laps each driver ran.
+ */
+const bestLapLayout = (entries: SessionEntry[], extra: "gapToPole" | "laps"): Layout => {
+  // Only an eligible entry with a timed lap is ranked. A DQ or DNS is not,
+  // however fast its lap: a disqualified car must never be shown on pole.
+  const isRanked = (entry: SessionEntry): entry is SessionEntry & { bestLapMs: number } =>
+    entry.bestLapMs !== undefined && entry.status !== "DQ" && entry.status !== "DNS";
+
+  const ranked = entries.filter(isRanked).toSorted((a, b) => a.bestLapMs - b.bestLapMs);
+  const unranked = entries
+    .filter((entry) => !isRanked(entry))
+    .toSorted((a, b) => a.position - b.position);
+  const byBestLap = [...ranked, ...unranked];
+  const pole = ranked[0];
+
+  const positionOf = (entry: SessionEntry, index: number): string => {
+    if (isRanked(entry)) return String(index + 1);
+    return entry.status === "classified" ? "" : entry.status;
+  };
+
+  const gapToPole = (entry: SessionEntry): string => {
+    if (!isRanked(entry) || pole === undefined) return "";
+    if (entry === pole) return "-";
+    return `+${formatTime(entry.bestLapMs - pole.bestLapMs)}`;
+  };
+
+  return {
+    columns:
+      extra === "gapToPole"
+        ? [classColumn, bestColumn, gapColumn]
+        : [classColumn, lapsColumn, bestColumn],
+    marksFastestLap: false,
+    rows: byBestLap.map((entry, index) => ({
+      position: positionOf(entry, index),
+      ...identity(entry),
+      stats:
+        extra === "gapToPole"
+          ? [blockSafe(entry.class), bestLapOf(entry), gapToPole(entry)]
+          : [blockSafe(entry.class), String(entry.lapsCompleted), bestLapOf(entry)],
+      marker: "",
+    })),
+  };
+};
+
+/** Width of a column: its widest cell, header included. */
+const widthOf = (cells: string[]): number => Math.max(...cells.map((cell) => cell.length));
+
+/**
+ * Lays rows out as a two-line-per-entry table. Line one names the entry, line
+ * two carries the numbers. Two narrow lines rather than one wide one, so the
+ * columns survive a phone screen without wrapping.
+ */
+const renderTable = ({ columns, rows }: Layout): string[] => {
+  const header: Row = {
+    position: "Pos",
+    car: "Car",
+    driver: "Driver",
+    stats: columns.map((column) => column.header),
+    marker: "",
+  };
+  const all = [header, ...rows];
+  const positionWidth = widthOf(all.map((row) => row.position));
+  const carWidth = widthOf(all.map((row) => row.car));
+  const statWidths = columns.map((_, i) => widthOf(all.map((row) => row.stats[i] ?? "")));
+  const indent = " ".repeat(positionWidth + 2);
+
+  return all.flatMap((row) => [
+    [row.position.padStart(positionWidth), row.car.padEnd(carWidth), row.driver].join("  "),
+    indent +
+      columns
+        .map((column, i) => {
+          const cell = row.stats[i] ?? "";
+          const width = statWidths[i] ?? 0;
+          return column.align === "left" ? cell.padEnd(width) : cell.padStart(width);
+        })
+        .join("  ")
+        .concat(row.marker === "" ? "" : ` ${row.marker}`)
+        .trimEnd(),
+  ]);
+};
+
+const codeBlock = (lines: string[]): string => ["```", ...lines, "```"].join("\n");
+
+const layoutFor = ({ session, entries }: SessionResults): Layout => {
+  switch (session.type) {
+    case "race":
+      return raceLayout(entries);
+    case "qualifying":
+      return bestLapLayout(entries, "gapToPole");
+    default:
+      // Practice, and any type DriverLink sends that this code does not know.
+      // Best laps mean something in any timed session; a finishing order
+      // only means something in a race.
+      return bestLapLayout(entries, "laps");
+  }
+};
+
+export const formatSessionPost = (results: SessionResults): DiscordMessage => {
+  const { event, session, entries } = results;
+  const layout = layoutFor(results);
 
   return {
     embeds: [
       {
         title: `${event.name} — ${session.name}`,
         description:
-          rows.length === 0
+          entries.length === 0
             ? "No results were recorded for this session."
             : [
-                codeBlock(renderTable(rows)),
-                ...(sessionBestLap === undefined ? [] : [`${FASTEST_LAP} Fastest lap`]),
+                codeBlock(renderTable(layout)),
+                ...(layout.marksFastestLap ? [`${FASTEST_LAP} Fastest lap`] : []),
               ].join("\n"),
         footer: { text: event.track },
       },
