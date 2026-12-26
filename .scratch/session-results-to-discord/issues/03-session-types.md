@@ -6,7 +6,7 @@ which columns appear and how entries are ordered.
 
 **Blocked by:** 02
 
-**Status:** ready-for-human
+**Status:** resolved
 
 - [x] The Session's type determines the columns shown and the ordering
 - [x] Qualifying orders by best lap and shows best lap plus gap to pole
@@ -39,3 +39,5 @@ must be re-run.
 
 Remaining: run `/post-fixture type:qualifying` and `type:practice` and look at both on a phone, then
 mark `resolved`.
+
+**Reviewed and visually verified by the user (2026-12-26). Status moved to `resolved`.**
