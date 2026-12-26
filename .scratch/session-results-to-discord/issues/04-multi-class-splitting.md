@@ -6,7 +6,7 @@ twenty they were not.
 
 **Blocked by:** 02
 
-**Status:** ready-for-human
+**Status:** resolved
 
 - [x] A multi-Class Run Group renders one section per Class by default
 - [x] Each entry shows both its Class position and its overall position
@@ -42,3 +42,5 @@ Open cosmetic point: column widths are computed per section, so sections do not 
 other. Left as is pending the visual check.
 
 Remaining: `/post-fixture` (race, qualifying, practice) on a phone, then mark `resolved`.
+
+**Reviewed and visually verified by the user (2026-12-26). Status moved to `resolved`.** Per-section column widths accepted as is.

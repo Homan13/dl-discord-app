@@ -2,7 +2,7 @@ import { Client, Events, GatewayIntentBits } from "discord.js";
 import { postFixtureCommand } from "./commands.ts";
 import { requireEnv } from "./env.ts";
 import { formatSessionPost } from "./format-session-post.ts";
-import { emraSpringSprintsByType } from "./fixtures/emra-spring-sprints.ts";
+import { emraSpringSprintsByType, largeFieldByType } from "./fixtures/emra-spring-sprints.ts";
 import type { SessionType } from "./session-results.ts";
 
 const token = requireEnv("DISCORD_BOT_TOKEN");
@@ -21,10 +21,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   // The option's choices are exactly the session types, so the cast holds.
   const type = (interaction.options.getString("type") ?? "race") as SessionType;
-  const message = formatSessionPost(emraSpringSprintsByType[type]);
+  const fixtures =
+    interaction.options.getString("field") === "large" ? largeFieldByType : emraSpringSprintsByType;
+  const [first, ...rest] = formatSessionPost(fixtures[type]);
 
   try {
-    await interaction.reply({ embeds: message.embeds });
+    // A large field arrives as several messages: the first answers the
+    // command, the rest follow it in order.
+    if (first) await interaction.reply({ embeds: first.embeds });
+    for (const message of rest) await interaction.followUp({ embeds: message.embeds });
   } catch (error) {
     // Ticket 11 replaces this with real failure handling. For now, failing to
     // post must not take the process down.

@@ -45,7 +45,9 @@ imports must carry their real `.ts` extension. `tsc` is used only for typechecki
    (View Channel, Send Messages, Embed Links = `19456`):
    `https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot+applications.commands&permissions=19456`
 5. `npm run register-commands`, then `npm run dev`.
-6. Run `/post-fixture` in a channel to post the hardcoded example session.
+6. Run `/post-fixture` in a channel to post the hardcoded example session. Optional choices:
+   `type` (race, qualifying, practice) and `field` (`standard`, or `large` for a 150-car field that
+   splits across messages).
 
 ## Testing
 
@@ -66,7 +68,7 @@ The app is a single pipeline with one real test seam and two thin ports:
                               ┘        ★ the seam
 ```
 
-- **`formatSessionPost()`** is a pure function: `SessionResults` in, Discord message payload out. All behavior worth testing lives here. It never touches the network.
+- **`formatSessionPost()`** is a pure function: `SessionResults` in, the Discord messages to post out (usually one; a field too large for one message is split, never truncated). All behavior worth testing lives here. It never touches the network.
 - **`ResultsSource`** (port) supplies finalized sessions from DriverLink.
 - **`DiscordPublisher`** (port) delivers payloads to Discord.
 

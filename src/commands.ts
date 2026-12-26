@@ -17,6 +17,15 @@ export const postFixtureCommand = new SlashCommandBuilder()
         { name: "qualifying", value: "qualifying" },
         { name: "practice", value: "practice" },
       ),
+  )
+  .addStringOption((option) =>
+    option
+      .setName("field")
+      .setDescription("Which example field to post (default: standard)")
+      .addChoices(
+        { name: "standard (6 cars)", value: "standard" },
+        { name: "large (150 cars, splits across messages)", value: "large" },
+      ),
   );
 
 export const commands = [postFixtureCommand];

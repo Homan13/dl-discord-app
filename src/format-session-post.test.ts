@@ -30,16 +30,46 @@ const entry = (
 });
 
 const descriptionOf = (results: SessionResults): string | undefined =>
-  formatSessionPost(results).embeds[0]?.description;
+  formatSessionPost(results)[0]?.embeds[0]?.description;
 
 const codeBlock = (...lines: string[]): string =>
   ["```", ...lines, "```"].join("\n");
 
-describe("formatSessionPost", () => {
-  it("posts an embed identifying the event, session and track", () => {
-    const message = formatSessionPost(emraSpringSprintsRace1);
+/**
+ * A race field of the given Class sizes. Positions run in Class order, so the
+ * first Class holds the top results. Car numbers are the overall positions,
+ * which makes every entry identifiable in the output.
+ */
+const largeRace = (classSizes: Record<string, number>, nameFor = (position: number) => `Driver ${position}`) => {
+  let position = 0;
+  return race(
+    Object.entries(classSizes).flatMap(([className, size]) =>
+      Array.from({ length: size }, () => {
+        position += 1;
+        return entry(position, String(position), nameFor(position), {
+          class: className,
+          totalTimeMs: 750_000 + position * 1_000,
+        });
+      }),
+    ),
+  );
+};
 
-    const [embed, ...rest] = message.embeds;
+const descriptionsOf = (results: SessionResults): string[] =>
+  formatSessionPost(results).map((message) => message.embeds[0]?.description ?? "");
+
+/** Every car number shown across the descriptions, in order of appearance. */
+const carNumbersIn = (descriptions: string[]): string[] =>
+  descriptions.flatMap((description) => [...description.matchAll(/#(\d+)/g)].map((m) => m[1] ?? ""));
+
+const DESCRIPTION_LIMIT = 4096;
+
+describe("formatSessionPost", () => {
+  it("posts one embed identifying the event, session and track", () => {
+    const messages = formatSessionPost(emraSpringSprintsRace1);
+
+    expect(messages).toHaveLength(1);
+    const [embed, ...rest] = messages[0]?.embeds ?? [];
 
     expect(rest).toHaveLength(0);
     expect(embed?.title).toBe("EMRA Spring Sprints — Race 1");
@@ -171,6 +201,15 @@ describe("formatSessionPost", () => {
     expect(description).toContain("#11  Ann Marie Ford");
   });
 
+  it("shortens an implausibly long driver name visibly, rather than dropping the entry", () => {
+    const name = "Bartholomew Maximilian Featherstonehaugh-Cholmondeley III";
+    const results = race([entry(1, "14", name, { totalTimeMs: 754_567 })]);
+
+    expect(descriptionOf(results)).toContain(
+      "#14  Bartholomew Maximilian Featherstonehaugh-Cholmo…\n",
+    );
+  });
+
   it("renders a one-entry session with its sole finisher as leader", () => {
     const results = race([entry(1, "14", "Dana Whitfield", { totalTimeMs: 754_567 })]);
 
@@ -185,10 +224,11 @@ describe("formatSessionPost", () => {
   });
 
   it("says plainly that a zero-entry session has no results", () => {
-    const message = formatSessionPost(race([]));
+    const [message, ...rest] = formatSessionPost(race([]));
 
-    expect(message.embeds[0]?.title).toBe("Test Event — Race 1");
-    expect(message.embeds[0]?.description).toBe("No results were recorded for this session.");
+    expect(rest).toHaveLength(0);
+    expect(message?.embeds[0]?.title).toBe("Test Event — Race 1");
+    expect(message?.embeds[0]?.description).toBe("No results were recorded for this session.");
   });
 
   it("orders qualifying by best lap and shows the gap to pole", () => {
@@ -417,4 +457,110 @@ describe("formatSessionPost", () => {
       expect(descriptionOf(results)).toContain("**Super\\_Touring\\***\n```");
     });
   });
+
+  describe("a field too large for one message", () => {
+    it("splits at Class boundaries across messages, with every entry exactly once", () => {
+      const results = largeRace({ GT2: 40, GT3: 40, SM: 40 });
+      const messages = formatSessionPost(results);
+      const descriptions = descriptionsOf(results);
+
+      expect(messages.length).toBeGreaterThan(1);
+      for (const description of descriptions) {
+        expect(description.length).toBeLessThanOrEqual(DESCRIPTION_LIMIT);
+      }
+
+      // Each Class sits whole in one message, and Classes keep their order.
+      const headingsPerMessage = descriptions.map((d) => d.match(/^\*\*.+\*\*$/gm) ?? []);
+      expect(headingsPerMessage.flat()).toEqual(["**GT2**", "**GT3**", "**SM**"]);
+
+      const expected = Array.from({ length: 120 }, (_, i) => String(i + 1));
+      expect(carNumbersIn(descriptions)).toEqual(expected);
+
+      // Each part says where it sits in the sequence.
+      expect(messages.map((message) => message.embeds[0]?.title)).toEqual(
+        messages.map((_, i) => `Test Event — Race 1 (${i + 1}/${messages.length})`),
+      );
+    });
+
+    it("continues a single Class too large for one message into the next, dropping no one", () => {
+      const results = largeRace({ GT2: 150, SM: 5 });
+      const descriptions = descriptionsOf(results);
+
+      for (const description of descriptions) {
+        expect(description.length).toBeLessThanOrEqual(DESCRIPTION_LIMIT);
+      }
+      expect(carNumbersIn(descriptions)).toEqual(
+        Array.from({ length: 155 }, (_, i) => String(i + 1)),
+      );
+
+      const headings = descriptions.flatMap((d) => d.match(/^\*\*.+\*\*$/gm) ?? []);
+      expect(headings[0]).toBe("**GT2**");
+      expect(headings.at(-1)).toBe("**SM**");
+      expect(headings.slice(1, -1).length).toBeGreaterThan(0);
+      expect(new Set(headings.slice(1, -1))).toEqual(new Set(["**GT2 (continued)**"]));
+    });
+
+    it("continues a single-Class field across messages, each part with its column headers", () => {
+      const descriptions = descriptionsOf(largeRace({ GT2: 150 }));
+
+      expect(descriptions.length).toBeGreaterThan(1);
+      for (const description of descriptions) {
+        expect(description.length).toBeLessThanOrEqual(DESCRIPTION_LIMIT);
+        expect(description).toMatch(/^```\nPos {2}Car +Driver\n/);
+      }
+      expect(carNumbersIn(descriptions)).toEqual(
+        Array.from({ length: 150 }, (_, i) => String(i + 1)),
+      );
+    });
+
+    it("stays within every Discord limit and keeps every entry, across field sizes", () => {
+      const violations: string[] = [];
+
+      for (const size of [0, 1, 2, 5, 10, 25, 40, 60, 90, 150, 250]) {
+        for (const classCount of [1, 2, 3, 7]) {
+          for (const nameLength of [10, 60, 5_000]) {
+            const longText = (length: number) => "x".repeat(length);
+            const classSizes: Record<string, number> = {};
+            for (let i = 0; i < size; i++) {
+              const className = `Class ${i % classCount} ${longText(nameLength > 100 ? 300 : 0)}`;
+              classSizes[className] = (classSizes[className] ?? 0) + 1;
+            }
+            const results = largeRace(classSizes, (position) => `Driver ${position} ${longText(nameLength)}`);
+            results.event = {
+              name: nameLength > 100 ? longText(300) : "Test Event",
+              track: nameLength > 100 ? longText(3_000) : "Test Track",
+            };
+
+            const messages = formatSessionPost(results);
+            const where = `size ${size}, ${classCount} classes, names ${nameLength}`;
+
+            if (messages.length === 0) violations.push(`${where}: no message`);
+            for (const [m, message] of messages.entries()) {
+              if (message.embeds.length > 10) violations.push(`${where}, message ${m}: >10 embeds`);
+              for (const embed of message.embeds) {
+                const title = embed.title.length;
+                const description = embed.description?.length ?? 0;
+                const footer = embed.footer?.text.length ?? 0;
+                if (title > 256) violations.push(`${where}, message ${m}: title ${title}`);
+                if (description > 4096) violations.push(`${where}, message ${m}: description ${description}`);
+                if (footer > 2048) violations.push(`${where}, message ${m}: footer ${footer}`);
+                if (title + description + footer > 6000) {
+                  violations.push(`${where}, message ${m}: total ${title + description + footer}`);
+                }
+              }
+            }
+
+            const shown = carNumbersIn(messages.map((message) => message.embeds[0]?.description ?? ""));
+            const expected = Array.from({ length: size }, (_, i) => String(i + 1));
+            if (shown.toSorted().join() !== expected.toSorted().join()) {
+              violations.push(`${where}: entries shown ${shown.length} of ${size}`);
+            }
+          }
+        }
+      }
+
+      expect(violations).toEqual([]);
+    });
+  });
 });
+

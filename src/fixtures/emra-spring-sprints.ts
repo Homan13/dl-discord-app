@@ -1,4 +1,4 @@
-import type { SessionResults, SessionType } from "../session-results.ts";
+import type { SessionEntry, SessionResults, SessionType } from "../session-results.ts";
 
 /**
  * A hardcoded Session used by the development slash command and by tests,
@@ -92,3 +92,63 @@ export const emraSpringSprintsByType: Record<SessionType, SessionResults> = {
     session: { name: "Friday Practice", type: "practice" },
   },
 };
+
+const FIRST_NAMES = [
+  "Dana", "Marcus", "Priya", "Tom", "Elena", "Chris", "Aisha", "Jonas", "Mei", "Rafael",
+  "Hannah", "Kofi", "Sofia", "Liam", "Yuki", "Mateo", "Grace", "Viktor", "Nadia", "Owen",
+];
+const LAST_NAMES = [
+  "Whitfield", "Reyes", "Raman", "Okafor", "Sokolov", "Bellweather", "Haddad", "Lindqvist",
+  "Takahashi", "Moreau", "Brennan", "Mensah", "Castellanos", "Novak", "Fitzgerald", "Iyer",
+  "Kowalczyk", "Abernathy", "Delacroix", "Oyelaran", "Vandermeer",
+];
+
+/**
+ * A deliberately oversized field, for seeing split posts in a real channel.
+ * 150 cars in three Classes: SM alone is too large for one message, so it
+ * shows a Class continuing into the next message as well as Class-boundary
+ * splits. Built deterministically, so every post of it is identical.
+ */
+const largeFieldEntries = (): SessionEntry[] => {
+  const classes = [
+    { name: "GT2", size: 40, lapMs: 62_000 },
+    { name: "GT3", size: 40, lapMs: 64_500 },
+    { name: "SM", size: 70, lapMs: 74_000 },
+  ];
+  const raceLaps = 12;
+  const entries: SessionEntry[] = [];
+  let position = 0;
+
+  for (const [c, { name: className, size, lapMs }] of classes.entries()) {
+    for (let i = 0; i < size; i++) {
+      position += 1;
+      const n = position - 1;
+      // Spread the field out: the back of the slower Classes goes laps down.
+      const lapsDown = Math.floor((i * (c + 1)) / 25);
+      const lapsCompleted = raceLaps - lapsDown;
+      const bestLapMs = lapMs + i * 137 + ((n * 7919) % 400);
+      const isDnf = i > 0 && i % 23 === 0;
+
+      entries.push({
+        position,
+        driver: {
+          name: `${FIRST_NAMES[n % FIRST_NAMES.length]} ${LAST_NAMES[(n * 7) % LAST_NAMES.length]}`,
+          carNumber: String(position + 100),
+        },
+        class: className,
+        status: isDnf ? "DNF" : "classified",
+        lapsCompleted: isDnf ? Math.max(1, lapsCompleted - 5) : lapsCompleted,
+        totalTimeMs: lapsCompleted * (bestLapMs + 1_500) + i * 250,
+        bestLapMs,
+      });
+    }
+  }
+  return entries;
+};
+
+/** The large field, presented as each session type. */
+export const largeFieldByType: Record<SessionType, SessionResults> = Object.fromEntries(
+  (Object.entries(emraSpringSprintsByType) as [SessionType, SessionResults][]).map(
+    ([type, results]) => [type, { ...results, entries: largeFieldEntries() }],
+  ),
+) as Record<SessionType, SessionResults>;

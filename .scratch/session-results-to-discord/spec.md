@@ -101,8 +101,9 @@ The app is a single pipeline with one pure core and two adapters at the edges:
 ```
 
 - **`formatSessionPost()`** is a pure function: a `SessionResults` domain object and a
-  `PostOptions` in, a Discord message payload out. It performs no I/O and holds no state. Every
-  formatting, ordering, grouping and truncation behavior lives here.
+  `PostOptions` in, the Discord messages to post out (usually one; several when a field is too
+  large for one). It performs no I/O and holds no state. Every formatting, ordering, grouping and
+  splitting behavior lives here.
 - **`ResultsSource`** is a port that yields finalized sessions.
 - **`DiscordPublisher`** is a port that delivers a payload to a channel and returns the resulting
   message identifier.
@@ -177,15 +178,21 @@ source of truth; this app is a view onto it.
 
 Discord's limits are a real constraint, not an edge case: a club race can have 40+ entries, and
 embeds cap at 4096 characters of description, 25 fields, 1024 characters per field, and 6000
-characters total. The formatter must produce a valid payload for any field size:
+characters total. The compact two-line layout takes about 65 characters per entry, so a 40-car
+field fits in one message; splitting begins at roughly 55–60 entries. The formatter must produce a
+valid payload for any field size:
 
 - The formatter is responsible for staying within limits — it is a property of the pure core, so it
   is testable without Discord.
 - When results do not fit in one message, the formatter **splits by class into multiple messages**
-  rather than truncating, because a truncated results post silently omits drivers, which is worse
-  than two posts.
-- If a single class still does not fit, the formatter truncates with an explicit marker and a link
-  back to the full results on DriverLink. Never a silent cut.
+  rather than truncating, because a truncated results post omits drivers, which is worse than two
+  posts. Split posts are numbered in their titles ("(1/3)", "(2/3)").
+- If a single class still does not fit, it **continues into the next message** under a
+  "(continued)" heading, each part repeating the column headers. Drivers are never dropped, and no
+  driver is left visible only on DriverLink. (An earlier draft truncated here with a link to
+  DriverLink; that was changed in ticket 05 because it contradicted the rule above.)
+- Supplied text is capped (driver names, class names, car numbers, title and footer) and cut with a
+  visible "…", far above real values, so that no single entry can ever outgrow a message.
 
 ### Failure handling
 
@@ -210,7 +217,7 @@ A good test in this codebase drives the **pure formatter** with a fixture `Sessi
 asserts on the message payload a reader would actually see. It does not assert on internal helper
 calls, intermediate data structures, or the order in which private functions run.
 
-Concretely: assert that a 40-car multi-class race produces two messages split at the class boundary
+Concretely: assert that a multi-class race too large for one message is split at the class boundary
 and that every driver appears exactly once. Do not assert that `splitByClass()` was called twice.
 The first survives a rewrite of the internals; the second does not, and it is the reason formatter
 test suites rot.
@@ -231,7 +238,8 @@ a payload out:
 - Class-split and combined display options both render correctly.
 - A one-entry session and an empty session — neither should crash or produce an empty post.
 - Size limits: a field large enough to exceed the embed limits splits by class; a single oversized
-  class truncates with an explicit marker; the payload is always within Discord's documented limits.
+  class continues into the next message; the payload is always within Discord's documented limits,
+  asserted as a property across a range of field sizes.
 - Driver names containing characters that would break markdown or the monospace block are escaped.
 
 **Ports are tested thinly, with fakes.** A `FakeResultsSource` emits fixture sessions; a

@@ -58,6 +58,27 @@ const blockSafe = (text: string): string => text.replaceAll("`", "\u02CB").repla
 const markdownSafe = (text: string): string =>
   text.replace(/[\\*_~`|>#]/g, (char) => `\\${char}`).replace(/\s+/g, " ");
 
+/**
+ * Shortens text longer than `max` characters, ending it with a visible "…".
+ * Counts code points, so a cut never splits an emoji or accented letter.
+ */
+const clip = (text: string, max: number): string => {
+  const chars = [...text];
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
+};
+
+/**
+ * Caps on supplied text, far above anything a real Session carries. They
+ * exist so that no single entry can outgrow a message, which would make it
+ * impossible to post at all.
+ */
+const MAX_DRIVER_NAME = 48;
+const MAX_CLASS_NAME = 32;
+const MAX_CAR_NUMBER = 6;
+/** Discord allows 256 for a title and 2048 for a footer; both stay short. */
+const MAX_TITLE = 256;
+const MAX_FOOTER = 256;
+
 const FASTEST_LAP = "★";
 
 /** A column on a row's second line, which carries the numbers. */
@@ -108,8 +129,6 @@ interface SessionRules {
   /** An entry's cells, measured against the leader of the group it is listed in. */
   stats(entry: SessionEntry, leader: SessionEntry | undefined, ranked: boolean): string[];
   marker(entry: SessionEntry): string;
-  /** Whether the post explains the fastest-lap marker. */
-  marksFastestLap: boolean;
 }
 
 const byPosition = (a: SessionEntry, b: SessionEntry) => a.position - b.position;
@@ -135,7 +154,6 @@ const raceRules = (entries: SessionEntry[]): SessionRules => {
     ],
     marker: (entry) =>
       entry.bestLapMs !== undefined && entry.bestLapMs === sessionBestLap ? FASTEST_LAP : "",
-    marksFastestLap: sessionBestLap !== undefined,
   };
 };
 
@@ -171,7 +189,6 @@ const bestLapRules = (extra: "gapToPole" | "laps"): SessionRules => ({
     return [bestLapOf(entry), gap];
   },
   marker: () => "",
-  marksFastestLap: false,
 });
 
 const rulesFor = ({ session, entries }: SessionResults): SessionRules => {
@@ -204,10 +221,12 @@ const buildTable = (
 
   const row = (entry: SessionEntry, position: string, isRanked: boolean): Row => ({
     position,
-    car: `#${blockSafe(entry.driver.carNumber)}`,
-    driver: blockSafe(entry.driver.name),
+    car: `#${clip(blockSafe(entry.driver.carNumber), MAX_CAR_NUMBER)}`,
+    driver: clip(blockSafe(entry.driver.name), MAX_DRIVER_NAME),
     stats: [
-      lead.kind === "class" ? blockSafe(entry.class) : (lead.positions.get(entry) ?? ""),
+      lead.kind === "class"
+        ? clip(blockSafe(entry.class), MAX_CLASS_NAME)
+        : (lead.positions.get(entry) ?? ""),
       ...rules.stats(entry, leader, isRanked),
     ],
     marker: rules.marker(entry),
@@ -294,27 +313,127 @@ const sectionsFor = (
   }));
 };
 
-export const formatSessionPost = (results: SessionResults): DiscordMessage => {
+/** Discord's documented limit on an embed's description. */
+const DESCRIPTION_LIMIT = 4096;
+const FASTEST_LAP_KEY = `${FASTEST_LAP} Fastest lap`;
+
+/**
+ * A unit of a post's description that is never split across messages: a
+ * Class section, or one part of a Class too large for a message on its own.
+ */
+interface Block {
+  text: string;
+  /** Whether the block shows the fastest-lap marker, and so needs its key. */
+  hasMarker: boolean;
+}
+
+/**
+ * Turns one section into blocks. A section that fits in a message is one
+ * block. One that does not is cut between entries into parts that each fit,
+ * every part repeating the column headers so it reads on its own, and later
+ * parts headed "(continued)". No entry is ever dropped.
+ */
+const blocksForSection = (heading: string | undefined, table: Table): Block[] => {
+  const [headerLine1 = "", headerLine2 = "", ...rowLines] = renderTable(table);
+  // Two lines per entry, kept together.
+  const entries = table.rows.map((row, i) => ({
+    lines: rowLines.slice(i * 2, i * 2 + 2),
+    hasMarker: row.marker !== "",
+  }));
+
+  const blockOf = (part: typeof entries, partHeading: string | undefined): Block => ({
+    text: [
+      ...(partHeading === undefined ? [] : [`**${markdownSafe(partHeading)}**`]),
+      codeBlock([headerLine1, headerLine2, ...part.flatMap((entry) => entry.lines)]),
+    ].join("\n"),
+    hasMarker: part.some((entry) => entry.hasMarker),
+  });
+
+  const name = heading === undefined ? undefined : clip(heading, MAX_CLASS_NAME);
+  const headingFor = (partIndex: number) =>
+    name === undefined || partIndex === 0 ? name : `${name} (continued)`;
+
+  // Room is measured with the fastest-lap key included, so a part always
+  // fits whether or not it ends up needing the key.
+  const fits = (block: Block) => descriptionFrom([{ ...block, hasMarker: true }]).length <= DESCRIPTION_LIMIT;
+
+  const parts: (typeof entries)[] = [];
+  for (const entry of entries) {
+    const current = parts.at(-1);
+    if (current && fits(blockOf([...current, entry], headingFor(parts.length - 1)))) {
+      current.push(entry);
+    } else {
+      parts.push([entry]);
+    }
+  }
+
+  return parts.map((part, i) => blockOf(part, headingFor(i)));
+};
+
+const blocksFor = (rules: SessionRules, entries: SessionEntry[]): Block[] =>
+  sectionsFor(rules, entries).flatMap(({ heading, table }) => blocksForSection(heading, table));
+
+const descriptionFrom = (blocks: Block[]): string =>
+  [
+    ...blocks.map((block) => block.text),
+    ...(blocks.some((block) => block.hasMarker) ? [FASTEST_LAP_KEY] : []),
+  ].join("\n");
+
+/**
+ * Fills messages with blocks in order, starting a new message whenever the
+ * next block would push a description past Discord's limit. Blocks are never
+ * reordered, so the parts read in sequence.
+ */
+const packIntoMessages = (blocks: Block[]): Block[][] =>
+  blocks.reduce<Block[][]>((messages, block) => {
+    const current = messages.at(-1);
+    if (current && descriptionFrom([...current, block]).length <= DESCRIPTION_LIMIT) {
+      current.push(block);
+    } else {
+      messages.push([block]);
+    }
+    return messages;
+  }, []);
+
+/** Numbers each part of a split post. The part number is never what gets cut. */
+const titleOfPart = (title: string, index: number, count: number): string => {
+  if (count === 1) return clip(title, MAX_TITLE);
+  const part = ` (${index + 1}/${count})`;
+  return clip(title, MAX_TITLE - part.length) + part;
+};
+
+/**
+ * Returns the messages to post, in order. Usually one; a field too large for
+ * one message is split across several at Class boundaries, never truncated.
+ */
+export const formatSessionPost = (results: SessionResults): DiscordMessage[] => {
   const { event, session, entries } = results;
-  const rules = rulesFor(results);
+  const title = `${event.name} — ${session.name}`;
+  const footer = { text: clip(event.track, MAX_FOOTER) };
 
-  const body = sectionsFor(rules, entries).flatMap(({ heading, table }) => [
-    ...(heading === undefined ? [] : [`**${markdownSafe(heading)}**`]),
-    codeBlock(renderTable(table)),
-  ]);
+  if (entries.length === 0) {
+    return [
+      {
+        embeds: [
+          {
+            title: clip(title, MAX_TITLE),
+            description: "No results were recorded for this session.",
+            footer,
+          },
+        ],
+      },
+    ];
+  }
 
-  return {
+  const messages = packIntoMessages(blocksFor(rulesFor(results), entries));
+
+  return messages.map((blocks, i) => ({
     embeds: [
       {
-        title: `${event.name} — ${session.name}`,
-        description:
-          entries.length === 0
-            ? "No results were recorded for this session."
-            : [...body, ...(rules.marksFastestLap ? [`${FASTEST_LAP} Fastest lap`] : [])].join(
-                "\n",
-              ),
-        footer: { text: event.track },
+        title: titleOfPart(title, i, messages.length),
+        description: descriptionFrom(blocks),
+        footer,
       },
     ],
-  };
+  }));
 };
