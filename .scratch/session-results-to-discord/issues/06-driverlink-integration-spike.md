@@ -22,3 +22,11 @@ This runs in parallel with tickets 01–05: the pure formatter is defined agains
 - [ ] An ADR records the ingestion decision (push or poll) and the reasoning
 - [ ] `GLOSSARY.md` is created or updated with any domain terms confirmed during the spike
 - [ ] No production code ships from this ticket
+
+## Comments
+
+**Questions drafted for DriverLink (2026-12-26).** 23 numbered questions covering authentication,
+identifiers, the finalized notification (push or poll), amendments, the payload fields that
+`SessionResults` needs, and practicalities, plus a request for sample payloads. Copy at
+`../driverlink-questions.md`; the user is sending them to Jon at DriverLink. Record answers here by
+question number. Questions 1, 2, 5, 9, 10 and 13 block ticket 07.
